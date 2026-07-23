@@ -1,0 +1,139 @@
+#!/bin/bash
+
+export LD_LIBRARY_PATH=/usr/local/lib64:$LD_LIBRARY_PATH
+export TCMALLOC_SAMPLE_PARAMETER=524288
+export TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES=134217728
+function usage(){
+    echo "usage: ~ (start|stop|restart|check|clean|version)"
+}
+if [[ -z $1 ]]; then
+    echo "need action"
+    usage
+    exit 1
+fi
+action=$1
+
+cur_dir=$(dirname "$(readlink -f "$0")")
+control_conf=${cur_dir}/../conf/control.conf
+if [ -e ${control_conf} ]; then
+    source ${control_conf}
+else
+    echo "${control_conf} can not found"
+    exit 1
+fi
+# executebin=tabletserver1
+cur_exe=$(readlink -f ${cur_dir}/${executebin})
+
+function check_status(){
+    executebin=$1
+    cur_exe=$2
+    pids=`ps aux | grep "bin/${executebin}" | grep -v "grep" | awk '{print $2}'`
+    for pid in ${pids}; do
+        pidexe=`readlink "/proc/${pid}/exe" | cut -d" " -f 1`
+        if [ "x"${pidexe} == "x"${cur_exe} ]; then
+            echo -n ${pid}
+            return
+        fi
+    done
+    echo -n '0'
+}
+#function check_active(){
+    #port=$1
+    #pids=`sudo netstat -nap | grep ":${port}" | grep LISTEN | awk '{print $NF}' | cut -d'/' -f1`
+    #for pid in ${pids}; do
+        #if [ "x"${pid} == "x"${pid} ]; then
+            #echo -n ${pid}
+            #return
+        #fi
+    #done
+    #echo -n '0'
+#}
+function get_time() {
+    echo -n `date +'%Y-%m-%d %H:%M:%S'`
+}
+function start() {
+    pid=$(check_status ${executebin} ${cur_exe})
+    if [[ ${pid} != 0 ]]; then
+        echo "$(get_time) Module ${executebin} already running, pid:${pid}"
+        return 0
+    fi
+    cd ${cur_dir}/..
+    ulimit -c unlimited >>log/control.log 2>&1
+    export MALLOC_CONF="prof:true"
+    nohup bin/${executebin} >>log/control.log 2>&1 &
+    sleep 2
+    pid=$(check_status ${executebin} ${cur_exe})
+    if [[ ${pid} == 0 ]]; then
+        echo "$(get_time) Start ${executebin} failed"
+        return 1
+    fi
+    echo "$(get_time) Start ${executebin} Success, pid: ${pid}"
+    return 0
+}
+function stop() {
+    pid=$(check_status ${executebin} ${cur_exe})
+    if [[ ${pid} == 0 ]]; then
+        echo "$(get_time) Module ${executebin} is NOT running"
+        return 0
+    fi
+    kill ${pid}
+    for((try_time=0;try_time<60;try_time++)); do
+        pid=$(check_status ${executebin} ${cur_exe})
+        if [[ ${pid} == 0 ]]; then
+            echo "$(get_time) Stop ${executebin} Success"
+            return 0
+        fi
+        echo -en '.'
+        sleep 1;
+    done
+    echo "$(get_time) Stop ${executebin} failed"
+    return 1
+}
+
+case ${action} in
+    "start")
+        start
+        exit $?
+        ;;
+
+    "stop")
+        stop
+        exit $?
+        ;;
+
+    "check" | "status")
+        pid=$(check_status ${executebin} ${cur_exe})
+        if [[ ${pid} == 0 ]]; then
+            echo "$(get_time) Module ${executebin} is NOT running"
+            exit 1
+        else
+            echo "$(get_time) Module ${executebin} is running, pid: ${pid}"
+            exit 0
+        fi
+        ;;
+
+    "clean")
+        cd ${cur_dir}/..
+        logs=$(find log/*.log)
+        for f in ${logs}; do
+            rm -f $f
+        done
+        ;;
+
+    "version")
+        cd ${cur_dir}/..
+        bin/${executebin} --version
+        ;;
+
+    "restart")
+        stop
+        ret=$?
+        if [[ $? -eq 0 ]]; then
+            sleep 2
+            start
+            ret=$?
+        fi
+        exit $ret
+        ;;
+esac
+
